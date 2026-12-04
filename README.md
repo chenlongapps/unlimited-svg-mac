@@ -1,39 +1,51 @@
-# Unlimited-SVG for Mac
+# Unlimited SVG for Mac
 
-[简体中文](README.zh-CN.md)
+[简体中文](README.zh-CN.md) · [Install](#install)
 
-Unlimited SVG is an unofficial, native macOS client for Baidu’s Unlimited-SVG. Turn images into editable SVGs locally on Apple Silicon with MLX.
+**Turn raster images into editable SVGs on your Mac.** Unlimited SVG is an unofficial, native macOS app that runs Baidu’s Unlimited-SVG model locally with MLX on Apple Silicon. Once a model is installed, you can convert images offline.
 
-- SwiftUI workspace with side-by-side comparison, synchronized zoom, a transparency grid, source view, copy and export.
-- Local image conversion with streaming output, cancel, and recovery of partial SVGs.
-- Guided model downloads with automatic Hugging Face → ModelScope fallback, resumable transfers, and SHA‑256 verification. Existing verified model folders can be imported in place.
-- Offline conversion after model setup. The app includes its inference runtime, so users can open it directly from Applications.
-- English and Simplified Chinese, with a system-language setting.
+![Unlimited SVG for Mac demo showing an image converted to SVG and compared with the original](docs/assets/unlimited-svg-demo.webp)
 
-## Install and use
+## Install
 
-Requires an **Apple Silicon Mac with macOS 27 or later**. We recommend 16 GB of unified memory for the available checkpoints.
+You’ll need an **Apple Silicon Mac with macOS 27 or later**. We recommend **16 GB of unified memory**.
 
-Open the signed and notarized `UnlimitedSVG.dmg` from a published GitHub Release when available and drag `UnlimitedSVG.app` into Applications. This source checkout also supports producing a local developer build.
+The app inside the DMG is ad hoc signed. The DMG is unsigned and the release has not been notarized by Apple.
 
-1. Open Unlimited SVG and choose **Download** for the recommended Q8 model, or choose **Import…** and select a complete checkpoint folder. ModelScope fallback happens automatically with **Auto** selected.
-2. Drop an image on the workspace, choose **Open Image** (⌘O), or paste an image (⌘V).
-3. Press ⌘↩ to generate, or Escape to stop. Use **Source** to inspect the result and ⌘S to export it.
+Download `UnlimitedSVG.dmg` and `UnlimitedSVG.dmg.sha256` from the same release into one folder. In Terminal, open that folder and run the checks below. [GitHub Releases](https://github.com/chenlongapps/unlimited-svg-mac/releases)
 
-The toolbar's **Adaptive** mode is the default and can retry a detected generation loop locally. **Fast** runs the original single-pass decoder. **Refine (Experimental)** evaluates the render and tries a limited number of local vector repairs, keeping only measured improvements.
+```sh
+shasum -a 256 -c UnlimitedSVG.dmg.sha256
+hdiutil verify UnlimitedSVG.dmg
+```
 
-| Model | Download size | Unified memory recommendation |
+After both checks pass, open the DMG and drag **Unlimited SVG** into **Applications**. If macOS blocks the first launch, follow Apple’s instructions for opening the app from **System Settings → Privacy & Security**. You can also build the app locally. [Apple Support](https://support.apple.com/en-us/102445) · [Build from source](#build-from-source)
+
+## Convert your first image
+
+1. Open **Manage Models…** from the toolbar’s model menu. Download the recommended **MLX Q8** model or choose **Import…** to use an existing checkpoint folder.
+2. Drag an image into the window, open it with `⌘O`, or paste it with `⌘V`.
+3. Click **Generate SVG** or press `⌘↩`. The SVG streams in as it’s generated. Press `Esc` to stop and keep any usable partial result.
+4. Compare the original and SVG side by side with synchronized zoom and a transparency grid. Open **Source** to inspect the markup, press `⌘⇧C` to copy it, or press `⌘S` to export the SVG.
+
+The interface supports English and Simplified Chinese and follows your system language by default.
+
+## Models and generation modes
+
+| Model | Download size | Recommended unified memory |
 | --- | ---: | ---: |
-| Q8, recommended | 3.57 GB | 16 GB |
-| BF16 | 6.68 GB | 16 GB |
+| MLX Q8 (recommended) | 3.57 GB | 16 GB |
+| MLX BF16 | 6.68 GB | 16 GB |
 
-Model download size includes the required tokenizer, configuration, index and license files. See the [pinned checkpoint catalog](UnlimitedSVG/Resources/Models.json) for exact byte counts, revisions and digests, and the [validation report](docs/validation.md) for measured resource use.
+With **Auto** selected, downloads try Hugging Face first and fall back to ModelScope. Downloads can resume and are verified with SHA-256. Checkpoints you import stay in their original folders. The default data directory is `~/Library/Application Support/UnlimitedSVG/`. You can change the location for future downloads in Settings. [Model catalog](UnlimitedSVG/Resources/Models.json)
 
-The app stores data in `~/Library/Application Support/UnlimitedSVG/`. Settings can change the model location for future downloads, open the data folder, remove an imported folder reference or delete a managed download, and clear cached downloads and app data. Imported checkpoint folders remain at their original locations.
+- **Adaptive** is the default and can rewind and retry when it detects a generation loop.
+- **Fast** runs a single generation pass.
+- **Refine (Experimental)** evaluates the rendered SVG and keeps local repairs that improve the measured match to the input.
 
-## Build and test
+## Build from source
 
-Build with Xcode 27 and its Metal Toolchain. Xcode resolves the pinned Swift packages and compiles the MLX Metal shaders.
+Use **Xcode 27** with the **Metal Toolchain**. Run these commands from the repository root.
 
 ```sh
 scripts/test.sh
@@ -41,10 +53,10 @@ scripts/build-app.sh
 scripts/package-dmg.sh
 ```
 
-The resulting local test artifacts are `dist/UnlimitedSVG.app` and `dist/UnlimitedSVG.dmg`. The Xcode project can also build the SwiftUI shell for editing and debugging. See [development and releases](docs/build-release.md) for Metal setup, GPU integration tests, signing, notarization, and the draft-release workflow.
+The scripts produce `dist/UnlimitedSVG.app` and `dist/UnlimitedSVG.dmg` for local testing. [Build, GPU tests, and release signing](docs/build-release.md)
 
-## Architecture and credits
+## Technical details and credits
 
-SwiftUI handles the workspace and calls a Swift package for model management and local inference. ImageIO decodes the input, MLX Swift runs Q8 or BF16 inference on Metal, and WebKit renders sanitized SVG in image mode. See the [native inference architecture](docs/inference.md).
+The app uses SwiftUI for the workspace, MLX Swift and Metal for inference, and WebKit for SVG preview. [Inference architecture](docs/inference.md) · [Validation and benchmarks](docs/validation.md)
 
-The original model is by [Baidu](https://github.com/baidu/Unlimited-SVG). The checkpoint conversions are by [Anionex](https://github.com/Anionex/unlimited-svg-mlx). The app is released under the [MIT License](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for source and license details.
+The original model is from Baidu, and the MLX checkpoints are from Anionex. The app is released under the MIT License. [Baidu Unlimited-SVG](https://github.com/baidu/Unlimited-SVG) · [Anionex Unlimited-SVG MLX](https://github.com/Anionex/unlimited-svg-mlx) · [MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

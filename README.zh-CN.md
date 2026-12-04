@@ -1,39 +1,51 @@
-# Unlimited-SVG for Mac
+# Unlimited SVG for Mac
 
-[English](README.md)
+[English](README.md) · [安装](#安装)
 
-Unlimited SVG 是 Baidu Unlimited-SVG 的非官方 macOS 原生客户端。它通过 MLX 在 Apple Silicon Mac 上将图片转成可编辑 SVG。
+**在 Mac 上将位图转换成可编辑的 SVG。** Unlimited SVG 是百度 Unlimited-SVG 的非官方 macOS 原生应用，通过 MLX 在 Apple 芯片 Mac 上本地运行模型。模型就绪后即可离线转换图片。
 
-- SwiftUI 双栏工作区，支持原图对比、同步缩放、透明网格、查看源码、复制和导出。
-- 本地流式生成，支持停止并保留可用的部分 SVG。
-- 可导入现有权重，也可自动下载。支持 Hugging Face → ModelScope 回退、断点续传和 SHA‑256 校验。
-- 模型就绪后可以离线转换。应用自带推理运行时，可从「应用程序」直接打开。
-- 支持简体中文和英文，默认跟随系统。
+![Unlimited SVG for Mac 演示，将图片转换成 SVG，并与原图并排对比](docs/assets/unlimited-svg-demo.webp)
 
-## 安装与使用
+## 安装
 
-需要 **Apple Silicon Mac 和 macOS 27 或更新版本**。建议使用配有 16 GB 统一内存的 Mac。
+需要搭载 **Apple 芯片**、运行 **macOS 27 或更新版本**的 Mac，建议配备 **16 GB 统一内存**。
 
-正式发布后，从 GitHub Releases 下载已签名和公证的 `UnlimitedSVG.dmg`，打开并将 `UnlimitedSVG.app` 拖入「应用程序」。开发者也可以从源码构建本地验证包。
+DMG 内的应用采用临时签名（ad hoc）。DMG 本身未签名，此版本未经 Apple 公证。
 
-1. 启动应用后，下载推荐的 Q8，或点击「导入…」选择已有的完整模型目录。下载来源选择「自动」时会按可用性回退到 ModelScope。
-2. 将图片拖入窗口，使用 ⌘O 打开图片，或用 ⌘V 粘贴图片。
-3. 按 ⌘↩ 生成，按 Esc 停止。可在「源码」查看结果，按 ⌘S 导出 SVG。
+从同一发布版本下载 `UnlimitedSVG.dmg` 和 `UnlimitedSVG.dmg.sha256`，将它们放在同一目录。在终端进入该目录后运行以下命令校验。[GitHub Releases](https://github.com/chenlongapps/unlimited-svg-mac/releases)
 
-工具栏默认使用「自适应」，检测到生成循环时会在本机回滚并恢复。「快速」使用原有的单次解码。「精细（实验性）」会评估渲染结果并尝试少量局部矢量修复，只保留通过质量评估的改进。
+```sh
+shasum -a 256 -c UnlimitedSVG.dmg.sha256
+hdiutil verify UnlimitedSVG.dmg
+```
+
+两项校验通过后，打开 DMG，将 **Unlimited SVG** 拖入「应用程序」。如果 macOS 阻止首次启动，可按 Apple 的说明在「系统设置 → 隐私与安全性」中打开应用。也可以在本机编译应用。[Apple 支持](https://support.apple.com/zh-cn/102445) · [从源码构建](#从源码构建)
+
+## 转换第一张图片
+
+1. 在工具栏的模型菜单中打开「管理模型…」，下载推荐的 **MLX Q8** 模型，或点击「导入…」选择已有的完整模型目录。
+2. 将图片拖入窗口，按 `⌘O` 打开图片，或按 `⌘V` 粘贴图片。
+3. 点击「生成 SVG」或按 `⌘↩`。应用会边生成边显示 SVG，按 `Esc` 可停止生成并保留可用的部分结果。
+4. 并排对比原图和 SVG，使用同步缩放与透明网格查看细节。打开「源码」查看 SVG，按 `⌘⇧C` 复制源码，或按 `⌘S` 导出 SVG。
+
+界面支持简体中文和英文，默认跟随系统语言。
+
+## 模型与生成模式
 
 | 模型 | 下载大小 | 建议统一内存 |
 | --- | ---: | ---: |
-| Q8（推荐） | 3.57 GB | 16 GB |
-| BF16 | 6.68 GB | 16 GB |
+| MLX Q8（推荐） | 3.57 GB | 16 GB |
+| MLX BF16 | 6.68 GB | 16 GB |
 
-下载大小包含必要的分片、分词器、配置、索引和许可证。精确字节数、固定版本及校验值见[模型清单](UnlimitedSVG/Resources/Models.json)，内存与性能实测见[验证报告](docs/validation.md)。
+下载来源设为「自动」时，应用会优先尝试 Hugging Face，失败时切换到 ModelScope。下载支持断点续传和 SHA-256 校验。导入的模型保留在原目录。默认数据目录为 `~/Library/Application Support/UnlimitedSVG/`，可在设置中更改后续下载的存放位置。[模型清单](UnlimitedSVG/Resources/Models.json)
 
-默认数据目录是 `~/Library/Application Support/UnlimitedSVG/`。可在设置中更改后续下载的模型存放位置、打开数据目录、删除应用下载的模型、移除导入引用，或清理下载缓存和应用数据。导入的原始模型文件夹留在原位置。
+- **自适应**是默认模式，检测到重复生成时可回退并重试。
+- **快速**只运行一轮生成。
+- **精细（实验性）**会评估 SVG 渲染结果并尝试局部修复，仅保留能让结果更接近原图的改动。
 
-## 构建与测试
+## 从源码构建
 
-源码构建需要 Xcode 27 和其 Metal Toolchain。Xcode 会按锁定版本解析 Swift Package，并编译 MLX 所需的 Metal 着色器。
+需要 **Xcode 27** 和 **Metal Toolchain**。在仓库根目录运行以下命令。
 
 ```sh
 scripts/test.sh
@@ -41,10 +53,10 @@ scripts/build-app.sh
 scripts/package-dmg.sh
 ```
 
-本地验证产物为 `dist/UnlimitedSVG.app` 与 `dist/UnlimitedSVG.dmg`。也可在 Xcode 中编译 SwiftUI 界面以进行开发调试。Metal 配置、GPU 集成测试、签名、公证及发布草稿流程见[开发与发布说明](docs/build-release.md)。
+构建产物为 `dist/UnlimitedSVG.app` 和 `dist/UnlimitedSVG.dmg`，可用于本地测试。[构建、GPU 测试与发布签名](docs/build-release.md)
 
-## 架构与署名
+## 技术实现与致谢
 
-SwiftUI 提供工作区，Swift Package 负责模型管理和进程内推理。ImageIO 解码输入图片，MLX Swift 通过 Metal 运行 Q8 或 BF16 模型，WebKit 在图片模式下渲染经过清理的 SVG。详见[原生推理架构](docs/inference.md)。
+应用使用 SwiftUI 构建界面，通过 MLX Swift 和 Metal 运行推理，并用 WebKit 预览 SVG。[推理架构](docs/inference.md) · [验证与性能测试](docs/validation.md)
 
-原始模型由 [Baidu](https://github.com/baidu/Unlimited-SVG) 发布，MLX 实现与模型转换由 [Anionex](https://github.com/Anionex/unlimited-svg-mlx) 提供。应用采用 [MIT 许可证](LICENSE)。来源及许可详见[第三方声明](THIRD_PARTY_NOTICES.md)。
+原始模型由百度发布，MLX 模型权重由 Anionex 提供。应用采用 MIT 许可证。[百度 Unlimited-SVG](https://github.com/baidu/Unlimited-SVG) · [Anionex Unlimited-SVG MLX](https://github.com/Anionex/unlimited-svg-mlx) · [MIT 许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
