@@ -24,6 +24,17 @@ enum CanvasMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum SourceLayout {
+    case sideBySide, independent
+
+    static let defaultSplit = 0.35
+    static let splitRange = 0.15...0.85
+
+    static func clamp(_ split: Double) -> Double {
+        min(splitRange.upperBound, max(splitRange.lowerBound, split))
+    }
+}
+
 struct CanvasSVG {
     let source: String
     let aspect: CGFloat
@@ -45,92 +56,173 @@ struct CanvasSVG {
 struct ImageComparisonView: View {
     @Bindable var workspace: Workspace
     let image: InputImage
+    let sourceInsets: EdgeInsets
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var drag: CGSize = .zero
     @GestureState private var magnification: MagnifyGesture.Value?
+    @State private var sourceSplitDrag: Double?
+    @State private var svgReady = false
 
     var body: some View {
         let mode = workspace.effectiveComparison
-        let hasResult = workspace.hasResultRegion
+        let hasResult = workspace.hasArtworkResult
         let showsSource = workspace.showsSource
+        let liveCode = workspace.backgroundMode == .liveCode
         let result = workspace.preview ?? workspace.previousPreview
         let showsOriginal = !hasResult || mode != .preview
         let compares = hasResult && mode == .slider
         let alignsResult = hasResult && mode != .preview
+        let resultCrop = alignsResult ? result?.comparisonCrop(for: image) : nil
+        let ready = result != nil && svgReady
         let zoom = min(4, max(0.25, workspace.zoom * (magnification?.magnification ?? 1)))
+        let originalAspect = CGFloat(image.pixelWidth) / CGFloat(image.pixelHeight)
+        let sourceResultAspect = result.map { alignsResult ? originalAspect : $0.aspect }
+        let independent = workspace.sourceLayout == .independent
+        let animation = reduceMotion ? nil : Animation.easeInOut(duration: liveCode ? 0.52 : 0.28)
 
         GeometryReader { geometry in
-            let layout = CanvasGeometry(
-                size: geometry.size,
-                mode: hasResult ? mode : nil,
-                originalAspect: CGFloat(image.pixelWidth) / CGFloat(image.pixelHeight),
-                resultAspect: showsSource ? nil : result?.aspect
+            let size = geometry.size
+            let paneWidth = size.width * (sourceSplitDrag ?? workspace.sourceSplit)
+            let split = independent ? 0 : paneWidth
+            let sourceFrame = CGRect(
+                x: split + sourceInsets.leading,
+                y: sourceInsets.top,
+                width: max(1, size.width - split - sourceInsets.leading - sourceInsets.trailing),
+                height: max(1, size.height - sourceInsets.top - sourceInsets.bottom)
             )
-            let anchoredPan = magnification.map {
-                layout.magnifiedPan(workspace.canvasPan, from: workspace.zoom, to: zoom, anchor: $0.startLocation)
-            } ?? workspace.canvasPan
-            let pan = layout.panning(anchoredPan, by: drag, at: zoom)
-            let reveal = layout.revealBounds(at: zoom, pan: pan)
-            let splitX = reveal.isNull ? layout.original.midX : reveal.minX + reveal.width * workspace.comparisonSplit
+            let artwork = CanvasGeometry(size: size, mode: hasResult ? mode : nil,
+                                         originalAspect: originalAspect, resultAspect: result?.aspect)
+            let artworkPan = pan(in: artwork, zoom: zoom)
+            let reveal = artwork.revealBounds(at: zoom, pan: artworkPan)
+            let comparisonX = reveal.isNull ? artwork.original.midX : reveal.minX + reveal.width * workspace.comparisonSplit
+            let sourceFit = sourceResultAspect.map {
+                CanvasGeometry.fit(aspect: $0, in: CGSize(width: max(1, paneWidth), height: max(1, size.height)))
+            } ?? .zero
+            // Render at the larger endpoint size and composite the movement without resizing WebKit.
+            let renderSize = CGSize(width: max(artwork.resultFit.width, sourceFit.width) * zoom,
+                                    height: max(artwork.resultFit.height, sourceFit.height) * zoom)
 
-            ZStack(alignment: .topLeading) {
-                if workspace.checkerboard {
-                    CanvasTransparencyGrid()
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
+            CanvasSourceTransition(progress: showsSource ? 1 : 0, source: sourceFrame,
+                                   readiness: ready ? 1 : 0) { progress, frame, readiness in
+                let dividerX = max(0, frame.minX - sourceInsets.leading)
+                let slide = min(1, progress / 0.8)
+                let fade = max(0, (progress - 0.8) / 0.2)
+                let leftWidth = artwork.original.width + (dividerX - artwork.original.width) * slide
+                let sourceArtwork = CanvasGeometry(
+                    size: size, mode: nil, originalAspect: originalAspect,
+                    resultAspect: sourceResultAspect, paneWidth: dividerX
+                )
+                let sourcePan = pan(in: sourceArtwork, zoom: zoom)
+                let pose = LiveCodePose(size: size, source: frame, progress: progress)
+                let paneVisibility = min(1, dividerX / max(1, size.width * SourceLayout.splitRange.lowerBound))
+                let artworkOpacity = 1 - slide * (1 - paneVisibility)
+                let originalOpacity = (showsOriginal ? 1 - fade * readiness : slide * (1 - readiness)) * artworkOpacity
+                let editingSource = showsSource && progress == 1
+                let canResize = editingSource && !independent && abs(frame.minX - sourceFrame.minX) < 0.5
+                let navigationLayout = showsSource ? sourceArtwork : artwork
 
-                if showsOriginal {
-                    ArtworkViewport(region: layout.original, fit: layout.originalFit, zoom: zoom, pan: pan,
-                                    revealTo: compares && result != nil ? splitX : nil) {
-                        Image(image.preview, scale: 1, label: Text("Original Image"))
-                            .resizable()
-                            .interpolation(.high)
+                ZStack(alignment: .topLeading) {
+                    if showsSource ? !independent : showsOriginal || result != nil {
+                        navigation(layout: navigationLayout)
+                            .frame(width: showsSource ? max(1, leftWidth) : size.width, height: size.height)
                     }
-                    .transition(.opacity)
-                }
 
-                if let result, !showsSource {
-                    ArtworkViewport(region: layout.result, fit: layout.resultFit, zoom: zoom, pan: pan,
-                                    revealFrom: compares ? splitX : nil) {
-                        SVGPreview(svg: result.source,
-                                   crop: alignsResult ? result.comparisonCrop(for: image) : nil)
-                            .accessibilityRepresentation {
-                                Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
-                                    .accessibilityLabel(Text("SVG Preview"))
-                            }
+                    if liveCode {
+                        LiveCodeBackground(workspace: workspace, pose: pose, interactive: editingSource)
+                    } else if showsSource || progress > 0 {
+                        let panelX = leftWidth + sourceInsets.leading
+                        let panelWidth = max(1, frame.maxX - panelX)
+                        CanvasSource(workspace: workspace)
+                            .frame(width: panelWidth, height: frame.height)
+                            .modifier(SVGSourcePanel())
+                            .position(x: panelX + panelWidth / 2, y: frame.midY)
+                            .opacity(progress)
+                            .allowsHitTesting(editingSource)
+                            .accessibilityHidden(!editingSource)
                     }
-                    .transition(.opacity)
-                }
 
-                if showsOriginal || (!showsSource && result != nil) {
-                    navigation(layout: layout)
-                }
+                    if showsOriginal || progress > 0 {
+                        let start = artwork.originalFrame(zoom: zoom, pan: artworkPan)
+                        let end = sourceArtwork.originalFrame(zoom: zoom, pan: sourcePan)
+                        let previewEdge = compares
+                            ? artwork.original.maxX + (comparisonX - artwork.original.maxX) * readiness
+                            : artwork.original.maxX
+                        let clipWidth = previewEdge + (dividerX - previewEdge) * slide
+                        ArtworkViewport(artwork: start.interpolated(to: end, at: slide),
+                                        clip: CGRect(x: 0, y: 0, width: clipWidth, height: size.height)) {
+                            Image(image.preview, scale: 1, label: Text("Original Image"))
+                                .resizable()
+                                .interpolation(.high)
+                        }
+                        .opacity(originalOpacity)
+                        .accessibilityHidden(originalOpacity == 0)
+                    }
 
-                if showsSource {
-                    CanvasSource(workspace: workspace)
-                        .clipShape(.rect(cornerRadius: 10))
-                        .frame(width: layout.source.width, height: layout.source.height)
-                        .contentShape(.rect(cornerRadius: 10))
-                        .position(x: layout.source.midX, y: layout.source.midY)
-                        .transition(.opacity)
-                }
+                    if let result {
+                        let start = artwork.resultFrame(zoom: zoom, pan: artworkPan)
+                        let end = sourceArtwork.resultFrame(zoom: zoom, pan: sourcePan)
+                        let svgFrame = start.interpolated(to: end, at: slide)
+                        let scale = min(svgFrame.width / renderSize.width, svgFrame.height / renderSize.height)
+                        // Open the preview clip to the canvas, then close it around the left pane.
+                        let clipLeft = max(artwork.result.minX * max(0, 1 - 2 * slide),
+                                           compares ? comparisonX * (1 - slide) : 0)
+                        let clipRight = size.width + (dividerX - size.width) * max(0, 2 * slide - 1)
+                        ArtworkViewport(artwork: svgFrame,
+                                        clip: CGRect(x: clipLeft, y: 0, width: max(0, clipRight - clipLeft),
+                                                     height: size.height)) {
+                            SVGPreview(svg: result.source, crop: resultCrop, renderSize: renderSize,
+                                       onReadyChange: { svgReady = $0 })
+                                .frame(width: renderSize.width, height: renderSize.height)
+                                .scaleEffect(scale)
+                                .accessibilityRepresentation {
+                                    Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+                                        .accessibilityLabel(Text("SVG Preview"))
+                                }
+                        }
+                        .opacity(readiness * artworkOpacity)
+                        .accessibilityHidden(!ready || (showsSource && independent))
+                    }
 
-                if compares, result != nil, !reveal.isNull, reveal.width > 0 {
-                    ComparisonHandle(fraction: $workspace.comparisonSplit, bounds: reveal)
-                        .position(x: splitX, y: reveal.midY)
-                        .transition(.opacity)
+                    if dividerX > 0, showsSource || progress > 0 {
+                        SourceSplitHandle(workspace: workspace, width: size.width, enabled: canResize,
+                                          drag: $sourceSplitDrag)
+                            .frame(height: liveCode ? pose.frame.height : frame.height)
+                            .position(x: leftWidth, y: liveCode ? pose.frame.midY : frame.midY)
+                            .opacity(progress * paneVisibility)
+                            .allowsHitTesting(canResize)
+                            .accessibilityHidden(!canResize)
+                    }
+
+                    if compares, result != nil, !reveal.isNull, reveal.width > 0 {
+                        ComparisonHandle(fraction: $workspace.comparisonSplit, bounds: reveal)
+                            .position(x: comparisonX, y: reveal.midY)
+                            .opacity(1 - progress)
+                            .allowsHitTesting(!showsSource && progress == 0)
+                            .accessibilityHidden(showsSource || progress > 0)
+                    }
+                }
+                .onChange(of: workspace.zoom) {
+                    workspace.canvasPan = navigationLayout.panning(workspace.canvasPan, at: workspace.zoom)
                 }
             }
+            .animation(reduceMotion || !showsSource || !ready ? nil : .easeInOut(duration: 0.18), value: ready)
+            .animation(animation, value: showsSource)
+            .animation(animation, value: workspace.sourceLayout)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: sourceInsets)
             .coordinateSpace(.named("artwork"))
-            .onChange(of: workspace.zoom) {
-                workspace.canvasPan = layout.panning(workspace.canvasPan, at: workspace.zoom)
-            }
+        }
+        .onChange(of: result != nil) { _, available in
+            if !available { svgReady = false }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: hasResult)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: mode)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: showsSource)
+    }
+
+    private func pan(in layout: CanvasGeometry, zoom: CGFloat) -> CGPoint {
+        let anchoredPan = magnification.map {
+            layout.magnifiedPan(workspace.canvasPan, from: workspace.zoom, to: zoom, anchor: $0.startLocation)
+        } ?? workspace.canvasPan
+        return layout.panning(anchoredPan, by: drag, at: zoom)
     }
 
     private func navigation(layout: CanvasGeometry) -> some View {
@@ -162,6 +254,24 @@ struct ImageComparisonView: View {
     }
 }
 
+private struct CanvasSourceTransition<Content: View>: View, Animatable {
+    nonisolated var progress: CGFloat
+    nonisolated var source: CGRect
+    nonisolated var readiness: CGFloat
+    @ViewBuilder var content: (CGFloat, CGRect, CGFloat) -> Content
+
+    nonisolated var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGRect.AnimatableData> {
+        get { AnimatablePair(AnimatablePair(progress, readiness), source.animatableData) }
+        set {
+            progress = min(1, max(0, newValue.first.first))
+            readiness = min(1, max(0, newValue.first.second))
+            source.animatableData = newValue.second
+        }
+    }
+
+    var body: some View { content(progress, source, readiness) }
+}
+
 private struct CanvasScrollSurface: NSViewRepresentable {
     let onScroll: (CGSize) -> Void
 
@@ -187,23 +297,23 @@ private struct CanvasScrollSurface: NSViewRepresentable {
 private struct CanvasGeometry {
     let original: CGRect
     let result: CGRect
-    let source: CGRect
     let originalFit: CGSize
     let resultFit: CGSize
     private let extent: CGSize
 
-    init(size: CGSize, mode: CanvasMode?, originalAspect: CGFloat, resultAspect: CGFloat?) {
+    init(size: CGSize, mode: CanvasMode?, originalAspect: CGFloat, resultAspect: CGFloat?,
+         paneWidth: CGFloat? = nil) {
         let viewport = CGRect(origin: .zero, size: CGSize(width: max(2, size.width), height: max(1, size.height)))
-        if mode == .sideBySide {
+        if let paneWidth {
+            original = CGRect(x: 0, y: 0, width: max(1, paneWidth), height: viewport.height)
+            result = original
+        } else if mode == .sideBySide {
             original = CGRect(x: 0, y: 0, width: viewport.midX, height: viewport.height)
             result = original.offsetBy(dx: viewport.midX, dy: 0)
         } else {
             original = viewport
             result = viewport
         }
-        source = result.insetBy(dx: result.width * 0.06, dy: result.height * 0.16)
-            .offsetBy(dx: 0, dy: result.height * 0.04)
-
         originalFit = Self.fit(aspect: originalAspect, in: original.size)
         if mode == .slider || (mode == .sideBySide && resultAspect != nil) {
             resultFit = originalFit
@@ -237,42 +347,52 @@ private struct CanvasGeometry {
     }
 
     func revealBounds(at zoom: CGFloat, pan: CGPoint) -> CGRect {
-        let width = originalFit.width * zoom
-        let height = originalFit.height * zoom
-        return original.intersection(CGRect(
-            x: original.midX + original.width * pan.x - width / 2,
-            y: original.midY + original.height * pan.y - height / 2,
-            width: width, height: height
-        ))
+        original.intersection(originalFrame(zoom: zoom, pan: pan))
     }
 
-    private static func fit(aspect: CGFloat, in viewport: CGSize) -> CGSize {
+    func originalFrame(zoom: CGFloat, pan: CGPoint) -> CGRect {
+        frame(in: original, fit: originalFit, zoom: zoom, pan: pan)
+    }
+
+    func resultFrame(zoom: CGFloat, pan: CGPoint) -> CGRect {
+        frame(in: result, fit: resultFit, zoom: zoom, pan: pan)
+    }
+
+    private func frame(in region: CGRect, fit: CGSize, zoom: CGFloat, pan: CGPoint) -> CGRect {
+        let width = fit.width * zoom
+        let height = fit.height * zoom
+        return CGRect(x: region.midX + region.width * pan.x - width / 2,
+                      y: region.midY + region.height * pan.y - height / 2,
+                      width: width, height: height)
+    }
+
+    static func fit(aspect: CGFloat, in viewport: CGSize) -> CGSize {
         // Fit artwork with breathing room inside the full viewport. Zoom still clips at the viewport edges.
         let width = min(viewport.width * 0.86, viewport.height * 0.82 * aspect)
         return CGSize(width: max(1, width), height: max(1, width / aspect))
     }
 }
 
+private extension CGRect {
+    func interpolated(to target: CGRect, at progress: CGFloat) -> CGRect {
+        var frame = self
+        frame.animatableData.interpolate(towards: target.animatableData, amount: Double(progress))
+        return frame
+    }
+}
+
 private struct ArtworkViewport<Content: View>: View {
-    let region: CGRect
-    let fit: CGSize
-    let zoom: CGFloat
-    let pan: CGPoint
-    var revealFrom: CGFloat? = nil
-    var revealTo: CGFloat? = nil
+    let artwork: CGRect
+    let clip: CGRect
     @ViewBuilder var content: Content
 
     var body: some View {
-        let left = revealFrom ?? region.minX
-        let right = revealTo ?? region.maxX
-        let visibleWidth = max(0, right - left)
         content
-            .frame(width: fit.width * zoom, height: fit.height * zoom)
-            .offset(x: region.width * pan.x, y: region.height * pan.y)
-            .frame(width: region.width, height: region.height)
-            .frame(width: visibleWidth, height: region.height, alignment: revealFrom == nil ? .leading : .trailing)
+            .frame(width: artwork.width, height: artwork.height)
+            .position(x: artwork.midX - clip.minX, y: artwork.midY - clip.minY)
+            .frame(width: clip.width, height: clip.height)
             .clipped()
-            .position(x: left + visibleWidth / 2, y: region.midY)
+            .position(x: clip.midX, y: clip.midY)
             .allowsHitTesting(false)
     }
 }
@@ -316,16 +436,103 @@ private struct ComparisonHandle: View {
     }
 }
 
+private struct SourceSplitHandle: View {
+    let workspace: Workspace
+    let width: CGFloat
+    let enabled: Bool
+    @Binding var drag: Double?
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let fraction = Binding(get: { workspace.sourceSplit }, set: adjust)
+        Rectangle()
+            .fill(.primary.opacity(hovering || drag != nil ? 0.26 : 0.10))
+            .frame(width: 1 / displayScale)
+            .frame(width: 14)
+            .overlay {
+                if enabled {
+                    SourceSplitDragSurface { offset, finished in
+                        let split = workspace.sourceSplit + offset / width
+                        if finished {
+                            workspace.setSourceSplit(split)
+                            drag = nil
+                        } else {
+                            drag = SourceLayout.clamp(split)
+                        }
+                    }
+                }
+            }
+            .onHover { hovering = $0 }
+            .onChange(of: enabled) { if !enabled { drag = nil } }
+            .onDisappear { if drag != nil { drag = nil } }
+            .focusable(enabled)
+            .onMoveCommand { direction in
+                switch direction {
+                case .left: adjust(workspace.sourceSplit - 0.05)
+                case .right: adjust(workspace.sourceSplit + 0.05)
+                default: break
+                }
+            }
+            .accessibilityRepresentation {
+                Slider(value: fraction, in: SourceLayout.splitRange, step: 0.05) {
+                    Text("Source Split")
+                }
+                .accessibilityValue(Text(workspace.sourceSplit, format: .percent.precision(.fractionLength(0))))
+            }
+    }
+
+    private func adjust(_ split: Double) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            workspace.setSourceSplit(split)
+        }
+    }
+}
+
+private struct SourceSplitDragSurface: NSViewRepresentable {
+    let onDrag: (CGFloat, Bool) -> Void
+
+    func makeNSView(context: Context) -> DragView { DragView() }
+
+    func updateNSView(_ view: DragView, context: Context) { view.onDrag = onDrag }
+
+    final class DragView: NSView {
+        var onDrag: ((CGFloat, Bool) -> Void)?
+        private var startX: CGFloat?
+
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .columnResize)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            startX = event.locationInWindow.x
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            if let startX { onDrag?(event.locationInWindow.x - startX, false) }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            if let startX { onDrag?(event.locationInWindow.x - startX, true) }
+            startX = nil
+        }
+    }
+}
+
 private struct CanvasSource: View {
     let workspace: Workspace
 
     var body: some View {
         SVGSourceView(source: workspace.exportable ?? workspace.raw, streaming: workspace.busy,
+                      wrapLines: workspace.wrapSourceLines,
                       accessibilityTitle: workspace.text("SVG Source"))
     }
 }
 
-private struct CanvasTransparencyGrid: View {
+struct CanvasTransparencyGrid: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
     private static let light = tile(.black, alpha: 0.05)

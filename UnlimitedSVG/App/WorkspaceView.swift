@@ -5,19 +5,29 @@ struct WorkspaceView: View {
     let showsControls: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dropping = false
+    @State private var topControlsHeight: CGFloat = 0
+    @State private var bottomControlsHeight: CGFloat = 0
 
     var body: some View {
         let acceptsDrop = !workspace.busy && !workspace.readingImage
         let highlighted = dropping && acceptsDrop
-        let hasArtwork = workspace.image != nil && workspace.showsArtwork
+        let hasCanvasControls = showsControls && workspace.image != nil
+            && (workspace.showsArtwork || workspace.backgroundMode == .liveCode)
+        let sourceInsets = EdgeInsets(top: max(32, topControlsHeight) + 6, leading: 8,
+                                      bottom: bottomControlsHeight + 6, trailing: 8)
 
         GeometryReader { window in
             let compact = window.size.width < 840
             ZStack {
                 Color(nsColor: .windowBackgroundColor)
                     .allowsHitTesting(false)
+                if workspace.backgroundMode == .transparencyGrid {
+                    CanvasTransparencyGrid()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
                 if let image = workspace.image {
-                    ImageComparisonView(workspace: workspace, image: image)
+                    ImageComparisonView(workspace: workspace, image: image, sourceInsets: sourceInsets)
                         .transition(.opacity)
                 } else {
                     EmptyCanvasView(open: workspace.openImage, opening: workspace.readingImage, dropping: highlighted)
@@ -38,43 +48,43 @@ struct WorkspaceView: View {
                     .padding(.leading, 86)
             }
             .overlay(alignment: .top) {
-                if showsControls {
-                    GenerationIsland(workspace: workspace, compact: compact)
-                        .padding(.top, 10)
+                ZStack(alignment: .top) {
+                    if showsControls {
+                        GenerationIsland(workspace: workspace, compact: compact)
+                            .padding(.top, 10)
+                        if workspace.canCopy || workspace.showsSource || workspace.canPreview {
+                            ResultActions(workspace: workspace, compact: compact)
+                                .padding(.top, 62)
+                                .padding(.trailing, 14)
+                                .frame(maxWidth: .infinity, alignment: .topTrailing)
+                        }
+                    }
                 }
-            }
-            .overlay(alignment: .topTrailing) {
-                if showsControls, workspace.canCopy || workspace.showsSource || workspace.canPreview {
-                    ResultActions(workspace: workspace, compact: compact)
-                        .padding(.top, 62)
-                        .padding(.trailing, 14)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                GenerationStatus(workspace: workspace)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, hasArtwork ? 56 : 14)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topControlsHeight = $0 }
             }
             .overlay(alignment: .bottom) {
-                if showsControls, hasArtwork {
-                    CanvasControls(workspace: workspace, compact: compact)
-                        .padding(.bottom, 12)
+                ZStack(alignment: .bottom) {
+                    GenerationStatus(workspace: workspace)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, hasCanvasControls ? 56 : 14)
+                    if hasCanvasControls {
+                        CanvasControls(workspace: workspace, compact: compact)
+                            .padding(.bottom, 12)
+                    }
+                    if showsControls, let image = workspace.image, workspace.showsOriginalImage {
+                        ImageInfo(image: image, width: compact ? 160 : 224)
+                            .padding(.leading, 14)
+                            .padding(.bottom, 12)
+                            .frame(maxWidth: .infinity, alignment: .bottomLeading)
+                    }
+                    if showsControls, workspace.showsSource || workspace.canPreview {
+                        ResultInfo(workspace: workspace)
+                            .padding(.trailing, 14)
+                            .padding(.bottom, 12)
+                            .frame(maxWidth: .infinity, alignment: .bottomTrailing)
+                    }
                 }
-            }
-            .overlay(alignment: .bottomLeading) {
-                if showsControls, let image = workspace.image,
-                   !workspace.hasResultRegion || workspace.effectiveComparison != .preview {
-                    ImageInfo(image: image, width: compact ? 160 : 224)
-                        .padding(.leading, 14)
-                        .padding(.bottom, 12)
-                }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if showsControls, workspace.showsSource || workspace.canPreview {
-                    ResultInfo(workspace: workspace)
-                        .padding(.trailing, 14)
-                        .padding(.bottom, 12)
-                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomControlsHeight = $0 }
             }
             .overlay {
                 if highlighted {

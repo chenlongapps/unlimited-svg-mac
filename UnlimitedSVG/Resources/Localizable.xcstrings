@@ -188,6 +188,16 @@
         }
       }
     },
+    "Canvas Background" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画布背景"
+          }
+        }
+      }
+    },
     "Checking model files…" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -666,6 +676,17 @@
         }
       }
     },
+    "Independent Source" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "独立源码"
+          }
+        }
+      }
+    },
     "Inference failed. Try generating again." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -684,6 +705,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "语言"
+          }
+        }
+      }
+    },
+    "Live Code Background" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "实时代码背景"
           }
         }
       }
@@ -1141,6 +1173,17 @@
         }
       }
     },
+    "Solid Background" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "纯色背景"
+          }
+        }
+      }
+    },
     "Source" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1148,6 +1191,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "源码"
+          }
+        }
+      }
+    },
+    "Source Split" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "源码分栏比例"
           }
         }
       }
@@ -1504,6 +1557,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "查看源码"
+          }
+        }
+      }
+    },
+    "Wrap Source Lines" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "源码自动换行"
           }
         }
       }

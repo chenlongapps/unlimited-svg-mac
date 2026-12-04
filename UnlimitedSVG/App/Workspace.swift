@@ -83,6 +83,7 @@ final class Workspace {
         }
     }
     private var hasRawSource = false
+    private(set) var sourceRevision = UUID()
     private(set) var exportable: String?
     private(set) var exportBytes: Int?
     private(set) var metrics: InferenceMetrics?
@@ -90,7 +91,14 @@ final class Workspace {
     private(set) var copyConfirmation: UUID?
     var showingModels = false
     var showSource = false
-    var checkerboard = false
+    private(set) var sourceLayout = SourceLayout.sideBySide
+    private(set) var sourceSplit: Double
+    var wrapSourceLines: Bool {
+        didSet { defaults.set(wrapSourceLines, forKey: "wrapSourceLines") }
+    }
+    var backgroundMode: CanvasBackgroundMode {
+        didSet { defaults.set(backgroundMode.rawValue, forKey: "canvasBackgroundMode") }
+    }
     var zoom = 1.0
     var canvasPan = CGPoint.zero
     var comparisonMode = CanvasMode.sideBySide
@@ -104,6 +112,10 @@ final class Workspace {
         modelsRoot = defaults.string(forKey: "modelsRoot").map { URL(filePath: $0, directoryHint: .isDirectory) } ?? store.defaultModels
         imported = defaults.dictionary(forKey: "imported") as? [String: String] ?? [:]
         language = Language(rawValue: defaults.string(forKey: "language") ?? "") ?? .system
+        let storedSplit = defaults.object(forKey: "sourceSplit") as? Double ?? SourceLayout.defaultSplit
+        sourceSplit = storedSplit.isFinite ? SourceLayout.clamp(storedSplit) : SourceLayout.defaultSplit
+        wrapSourceLines = defaults.bool(forKey: "wrapSourceLines")
+        backgroundMode = CanvasBackgroundMode(rawValue: defaults.string(forKey: "canvasBackgroundMode") ?? "") ?? .liveCode
         mode = GenerationMode(rawValue: defaults.string(forKey: "generationMode") ?? "") ?? .adaptive
         downloadSource = DownloadSource(rawValue: defaults.string(forKey: "source") ?? "") ?? .auto
         selected = defaults.string(forKey: "selected")
@@ -128,7 +140,7 @@ final class Workspace {
     var canGenerate: Bool { supported && !working && !readingImage && image != nil && entry.flatMap { readyModels[$0.id] } != nil }
     var canCopy: Bool { hasRawSource || exportable != nil }
     var canPreview: Bool { preview != nil || previousPreview != nil }
-    var hasResultRegion: Bool { busy || canCopy || canPreview }
+    var hasArtworkResult: Bool { busy || canPreview }
 
     func setCanvasZoom(_ value: Double) {
         zoom = min(4, max(0.25, value))
@@ -138,8 +150,18 @@ final class Workspace {
     func fitCanvas() { setCanvasZoom(1) }
 
     func selectComparison(_ mode: CanvasMode) {
-        if mode == .slider { showSource = false }
+        showSource = false
         comparisonMode = mode
+    }
+
+    func viewSource(_ layout: SourceLayout = .sideBySide) {
+        sourceLayout = layout
+        showSource = true
+    }
+
+    func setSourceSplit(_ split: Double) {
+        sourceSplit = SourceLayout.clamp(split)
+        defaults.set(sourceSplit, forKey: "sourceSplit")
     }
 
     func text(_ key: String.LocalizationValue) -> String {
@@ -205,6 +227,7 @@ final class Workspace {
                 comparisonMode = .sideBySide
                 comparisonSplit = 0.5
                 showSource = false
+                sourceLayout = .sideBySide
                 image = loaded
                 activity = .ready
             } catch {
@@ -294,6 +317,7 @@ final class Workspace {
 
     func resetResult() {
         issue = nil
+        sourceRevision = UUID()
         raw = ""
         preview = nil
         previousPreview = nil

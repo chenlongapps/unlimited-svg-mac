@@ -54,23 +54,31 @@ struct UnlimitedSVGApp: App {
                     Text("Slider Comparison").tag(CanvasMode.slider).disabled(!workspace.canPreview)
                     Text("Independent Preview").tag(CanvasMode.preview)
                 }
-                .disabled(!workspace.canPreview && !workspace.showsSource)
-                Button(workspace.text("View Source")) { workspace.showSource = true }
-                    .disabled(!workspace.canCopy || workspace.showsSource)
-                Button(workspace.text("SVG Preview")) { workspace.showSource = false }
-                    .disabled(!workspace.canPreview || !workspace.showsSource)
+                .disabled(!workspace.canPreview)
+                Button(workspace.text("View Source")) { workspace.viewSource() }
+                    .disabled((!workspace.canCopy && !workspace.showsSource)
+                              || (workspace.showsSource && workspace.sourceLayout == .sideBySide))
+                Button(workspace.text("Independent Source")) { workspace.viewSource(.independent) }
+                    .disabled((!workspace.canCopy && !workspace.showsSource)
+                              || (workspace.showsSource && workspace.sourceLayout == .independent))
+                Button(workspace.text(workspace.canPreview ? "SVG Preview" : "Original Image")) {
+                    workspace.showSource = false
+                }
+                .disabled(!workspace.showsSource)
+                Toggle(workspace.text("Wrap Source Lines"), isOn: $workspace.wrapSourceLines)
                 Divider()
                 Button(workspace.text("Fit to Window"), action: workspace.fitCanvas)
                     .keyboardShortcut("0")
-                    .disabled(workspace.image == nil)
+                    .disabled(workspace.image == nil || !workspace.showsArtwork)
                 Button(workspace.text("Zoom In")) { workspace.setCanvasZoom(workspace.zoom * 1.25) }
                     .keyboardShortcut("+")
-                    .disabled(workspace.image == nil || workspace.zoom >= 4)
+                    .disabled(workspace.image == nil || !workspace.showsArtwork || workspace.zoom >= 4)
                 Button(workspace.text("Zoom Out")) { workspace.setCanvasZoom(workspace.zoom / 1.25) }
                     .keyboardShortcut("-")
-                    .disabled(workspace.image == nil || workspace.zoom <= 0.25)
-                Toggle(workspace.text("Transparency Grid"), isOn: $workspace.checkerboard)
-                    .disabled(workspace.image == nil)
+                    .disabled(workspace.image == nil || !workspace.showsArtwork || workspace.zoom <= 0.25)
+                Picker("Canvas Background", selection: $workspace.backgroundMode) {
+                    CanvasBackgroundMode.options
+                }
             }
         }
         Settings {

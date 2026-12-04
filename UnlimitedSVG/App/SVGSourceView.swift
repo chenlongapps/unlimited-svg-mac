@@ -1,38 +1,124 @@
 import AppKit
+import CoreImage
 import SwiftUI
 
-private let sourceBackground = NSColor(name: nil) { appearance in
-    var color = NSColor.textBackgroundColor
-    appearance.performAsCurrentDrawingAppearance {
-        color = color.blended(withFraction: 0.045, of: .labelColor) ?? color
+struct SVGSourcePanel: ViewModifier {
+    nonisolated static let cornerRadius: CGFloat = 8
+
+    var progress: CGFloat = 1
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayScale) private var displayScale
+
+    nonisolated static func shape(radius: CGFloat) -> RoundedRectangle {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
     }
-    return color
+
+    func body(content: Content) -> some View {
+        let shape = Self.shape(radius: Self.cornerRadius * progress)
+        let surface = Color(nsColor: .windowBackgroundColor)
+            .mix(with: Color(nsColor: .textBackgroundColor), by: 0.32)
+        content
+            .background {
+                shape.fill(surface).opacity(progress)
+            }
+            .overlay {
+                shape.strokeBorder(.primary.opacity(contrast == .increased ? 0.24 : 0.06),
+                                   lineWidth: 1 / displayScale)
+                    .opacity(progress)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(.interaction, shape)
+    }
 }
 
 struct SVGSourceView: NSViewRepresentable {
     let source: String
     let streaming: Bool
+    let wrapLines: Bool
     let accessibilityTitle: String
 
-    func makeNSView(context: Context) -> SVGSourceScrollView { SVGSourceScrollView() }
+    func makeNSView(context: Context) -> SVGSourceViewport { SVGSourceViewport() }
 
-    func updateNSView(_ view: SVGSourceScrollView, context: Context) {
-        view.update(source: source, streaming: streaming)
-        view.textView.setAccessibilityLabel(accessibilityTitle)
+    func updateNSView(_ view: SVGSourceViewport, context: Context) {
+        view.setCornerRadius(SVGSourcePanel.cornerRadius)
+        view.scrollView.setWrapLines(wrapLines)
+        view.scrollView.update(source: source, streaming: streaming)
+        view.scrollView.textView.setAccessibilityLabel(accessibilityTitle)
+    }
+}
+
+final class SVGSourceViewport: NSView {
+    let scrollView: SVGSourceScrollView
+    private let viewportMask = CAShapeLayer()
+    private var cornerRadius: CGFloat = 0
+
+    init(liveCode: Bool = false) {
+        scrollView = SVGSourceScrollView(liveCode: liveCode)
+        super.init(frame: .zero)
+        clipsToBounds = true
+        wantsLayer = true
+        // Mask the gutter, document and scrollers together beneath the SwiftUI border.
+        layer?.mask = viewportMask
+        addSubview(scrollView)
+        addSubview(scrollView.lineNumbers)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func setCornerRadius(_ radius: CGFloat) {
+        guard cornerRadius != radius else { return }
+        cornerRadius = radius
+        updateMask()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateMask()
+        let gutterWidth = min(SourceLineNumbers.width, bounds.width)
+        scrollView.frame = NSRect(x: gutterWidth, y: 0, width: bounds.width - gutterWidth, height: bounds.height)
+        scrollView.lineNumbers.frame = NSRect(x: 0, y: 0, width: gutterWidth, height: bounds.height)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard scrollView.interactive, viewportMask.path?.contains(convert(point, from: superview)) == true else { return nil }
+        return super.hitTest(point)
+    }
+
+    private func updateMask() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        viewportMask.frame = bounds
+        viewportMask.path = SVGSourcePanel.shape(radius: cornerRadius)
+            .path(in: CGRect(origin: .zero, size: bounds.size)).cgPath
+        CATransaction.commit()
     }
 }
 
 final class SVGSourceScrollView: NSScrollView {
     let textView = NSTextView(usingTextLayoutManager: false)
-    private lazy var lineNumbers = SourceLineNumbers(scrollView: self, textView: textView)
-    private var displayed: NSString = ""
+    fileprivate lazy var lineNumbers = SourceLineNumbers(textView: textView)
+    private var displayed = ""
     private var syntax = SVGSourceSyntax()
     private var wasStreaming = false
     private var pendingTail = false
+    private let liveCode: Bool
+    private(set) var interactive = true
+    private var reduceMotion = false
+    private var wrapsLines = false
+    private var panelWidth: CGFloat?
+    private var liveProgress: CGFloat = 1
+    private var blurRadius: CGFloat = 0
+    private var animatesTail = false
 
-    init() {
+    init(liveCode: Bool = false) {
+        self.liveCode = liveCode
         super.init(frame: .zero)
-        backgroundColor = sourceBackground
+        borderType = .noBorder
+        automaticallyAdjustsContentInsets = false
+        drawsBackground = false
+        clipsToBounds = true
+        contentView.drawsBackground = false
+        contentView.clipsToBounds = true
         hasVerticalScroller = true
         hasHorizontalScroller = true
         autohidesScrollers = true
@@ -41,8 +127,8 @@ final class SVGSourceScrollView: NSScrollView {
         textView.isSelectable = true
         textView.isRichText = false
         textView.usesFindBar = true
-        textView.backgroundColor = sourceBackground
-        textView.textContainerInset = NSSize(width: 10, height: 12)
+        textView.drawsBackground = false
+        textView.textContainerInset = NSSize(width: 8, height: 8)
         textView.textContainer?.lineFragmentPadding = 0
         textView.textContainer?.widthTracksTextView = false
         textView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
@@ -51,30 +137,94 @@ final class SVGSourceScrollView: NSScrollView {
         textView.defaultParagraphStyle = SVGSourceSyntax.paragraphStyle
         textView.isHorizontallyResizable = true
         textView.isVerticallyResizable = true
+        textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.layoutManager?.allowsNonContiguousLayout = true
         documentView = textView
 
-        hasVerticalRuler = true
-        verticalRulerView = lineNumbers
-        rulersVisible = true
+        if liveCode { contentView.wantsLayer = true }
     }
 
     required init?(coder: NSCoder) { nil }
 
+    func setWrapLines(_ wrapLines: Bool) {
+        guard wrapsLines != wrapLines else { return }
+        wrapsLines = wrapLines
+        textView.isHorizontallyResizable = !wrapLines
+        hasHorizontalScroller = !wrapLines
+        if wrapLines { scroll(to: NSPoint(x: 0, y: contentView.bounds.minY)) }
+        needsLayout = true
+    }
+
+    func configureLive(panelWidth: CGFloat, progress: CGFloat, interactive: Bool, blur: CGFloat, reduceMotion: Bool) {
+        liveProgress = progress
+        self.reduceMotion = reduceMotion
+        if self.interactive != interactive {
+            self.interactive = interactive
+            if !interactive, window?.firstResponder === textView { window?.makeFirstResponder(nil) }
+            textView.isSelectable = interactive
+            setAccessibilityHidden(!interactive)
+        }
+        if lineNumbers.alphaValue == 0, progress > 0 { lineNumbers.needsDisplay = true }
+        lineNumbers.alphaValue = progress
+
+        if self.panelWidth != panelWidth {
+            self.panelWidth = panelWidth
+            if wrapsLines { needsLayout = true }
+        }
+        if scrollerStyle == .legacy { setScrollerOpacity(progress) }
+
+        if blurRadius != blur {
+            blurRadius = blur
+            let filter = blur > 0.05 ? CIFilter(name: "CIGaussianBlur", parameters: [kCIInputRadiusKey: blur]) : nil
+            contentView.contentFilters = filter.map { [$0] } ?? []
+        }
+        if let layer = contentView.layer {
+            // Cache the soft viewport at one raster pixel per point until the transition starts.
+            let rasterizes = progress == 0 && blur > 0.05
+            if layer.shouldRasterize != rasterizes { layer.shouldRasterize = rasterizes }
+        }
+    }
+
+    override var scrollerStyle: NSScroller.Style {
+        didSet {
+            guard oldValue != scrollerStyle else { return }
+            if wrapsLines { needsLayout = true }
+            if liveCode { setScrollerOpacity(scrollerStyle == .legacy ? liveProgress : 1) }
+        }
+    }
+
+    private func setScrollerOpacity(_ opacity: CGFloat) {
+        verticalScroller?.alphaValue = opacity
+        horizontalScroller?.alphaValue = opacity
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if wrapsLines { needsLayout = true }
+    }
+
+    override func reflectScrolledClipView(_ clipView: NSClipView) {
+        super.reflectScrolledClipView(clipView)
+        if lineNumbers.alphaValue > 0 { lineNumbers.needsDisplay = true }
+    }
+
     func update(source: String, streaming: Bool) {
         defer { wasStreaming = streaming }
+        let current = source.utf8.count == displayed.utf8.count && source.utf8.elementsEqual(displayed.utf8)
+        guard !current, let storage = textView.textStorage else { return }
         let next = source as NSString
-        let previousLength = displayed.length
+        let previousLength = storage.length
         let nextLength = next.length
         let isAppend = nextLength >= previousLength && next.compare(
-            displayed as String, options: .literal, range: NSRange(location: 0, length: previousLength)
+            displayed, options: .literal, range: NSRange(location: 0, length: previousLength)
         ) == .orderedSame
-        guard !isAppend || nextLength != previousLength, let storage = textView.textStorage else { return }
 
         let viewport = contentView.bounds
         let distanceFromBottom = textView.frame.maxY - viewport.maxY
-        let followsTail = (streaming || wasStreaming) && (pendingTail || previousLength == 0 || distanceFromBottom <= 8)
+        let decorative = liveCode && !interactive
+        let followsTail = (streaming || wasStreaming) && (decorative ? !reduceMotion :
+            pendingTail || previousLength == 0 || distanceFromBottom <= 8)
         let selection = textView.selectedRange()
         let start = isAppend ? previousLength : 0
         let suffix = next.substring(from: start)
@@ -86,8 +236,8 @@ final class SVGSourceScrollView: NSScrollView {
         lineNumbers.append(characters, at: start)
         let styled = syntax.highlight(suffix, characters: characters)
         storage.replaceCharacters(in: NSRange(location: start, length: previousLength - start), with: styled)
-        displayed = next
-        lineNumbers.needsDisplay = true
+        displayed = source
+        if lineNumbers.alphaValue > 0 { lineNumbers.needsDisplay = true }
 
         if !isAppend {
             let location = min(selection.location, nextLength)
@@ -95,6 +245,7 @@ final class SVGSourceScrollView: NSScrollView {
         }
         if followsTail {
             pendingTail = true
+            animatesTail = decorative && streaming && previousLength > 0 && nextLength > 0
             needsLayout = true
         } else if !isAppend {
             scroll(to: viewport.origin)
@@ -103,13 +254,41 @@ final class SVGSourceScrollView: NSScrollView {
 
     override func layout() {
         super.layout()
+        layoutTextContainer()
         guard pendingTail, contentView.bounds.height > 0 else { return }
         pendingTail = false
         // The scroll view may receive its first snapshot before SwiftUI gives it a viewport.
-        let x = contentView.bounds.minX
-        textView.scrollRangeToVisible(NSRange(location: displayed.length, length: 0))
+        let origin = contentView.bounds.origin
+        textView.scrollRangeToVisible(NSRange(location: textView.textStorage?.length ?? 0, length: 0))
         let bottom = max(0, textView.frame.maxY - contentView.bounds.height)
-        scroll(to: NSPoint(x: x, y: bottom))
+        let bounds = NSRect(x: origin.x, y: bottom, width: contentView.bounds.width, height: contentView.bounds.height)
+        let target = contentView.constrainBoundsRect(bounds).origin
+        if animatesTail, !interactive, !reduceMotion, bottom > 0, abs(target.y - origin.y) > 0.5 {
+            scroll(to: origin)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                contentView.animator().setBoundsOrigin(target)
+            }
+        } else {
+            scroll(to: target)
+        }
+    }
+
+    private func layoutTextContainer() {
+        guard let container = textView.textContainer, contentSize.width > 0 else { return }
+        // A wrapped line must have the same width throughout the live transition.
+        let scrollerWidth = scrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        let panelContentWidth = panelWidth.map { $0 - SourceLineNumbers.width } ?? bounds.width
+        let wrapWidth = panelContentWidth - scrollerWidth - textView.textContainerInset.width * 2
+        let width = wrapsLines ? max(1, wrapWidth.rounded(.down)) : CGFloat.greatestFiniteMagnitude
+        if container.containerSize.width != width {
+            container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+            lineNumbers.needsDisplay = true
+        }
+        if wrapsLines, textView.frame.width != contentSize.width {
+            textView.setFrameSize(NSSize(width: contentSize.width, height: textView.frame.height))
+        }
     }
 
     private func scroll(to origin: NSPoint) {
@@ -119,21 +298,33 @@ final class SVGSourceScrollView: NSScrollView {
     }
 }
 
-private final class SourceLineNumbers: NSRulerView {
+private final class SourceLineNumbers: NSView {
+    static let width: CGFloat = 42
+    private static let ink = NSColor(name: nil) { appearance in
+        var color = NSColor.secondaryLabelColor
+        appearance.performAsCurrentDrawingAppearance {
+            color = color.blended(withFraction: 0.42, of: .tertiaryLabelColor) ?? color
+        }
+        return color
+    }
     private weak var textView: NSTextView?
     private var starts = [0]
     private var previousWasCR = false
 
-    init(scrollView: NSScrollView, textView: NSTextView) {
+    init(textView: NSTextView) {
         self.textView = textView
-        super.init(scrollView: scrollView, orientation: .verticalRuler)
-        clientView = textView
-        ruleThickness = 42
+        super.init(frame: .zero)
+        clipsToBounds = true
+        setAccessibilityHidden(true)
     }
 
-    required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    required init?(coder: NSCoder) { nil }
 
     override var isFlipped: Bool { true }
+
+    override func scrollWheel(with event: NSEvent) {
+        textView?.enclosingScrollView?.scrollWheel(with: event)
+    }
 
     func reset() {
         starts = [0]
@@ -152,20 +343,20 @@ private final class SourceLineNumbers: NSRulerView {
         }
     }
 
-    override func drawHashMarksAndLabels(in rect: NSRect) {
-        sourceBackground.setFill()
-        bounds.fill()
-
+    override func draw(_ dirtyRect: NSRect) {
         guard let textView, let manager = textView.layoutManager, let container = textView.textContainer else { return }
         let origin = textView.textContainerOrigin
         let visible = textView.visibleRect
+        let visibleY = convert(visible, from: textView).minY
+        NSBezierPath(rect: NSRect(x: 0, y: visibleY, width: bounds.width, height: visible.height)).addClip()
         let lineArea = NSRect(x: 0, y: visible.minY - origin.y,
                               width: max(1, textView.bounds.width), height: visible.height)
         let visibleGlyphs = manager.glyphRange(forBoundingRect: lineArea, in: container)
         if visibleGlyphs.length > 0 {
             manager.enumerateLineFragments(forGlyphRange: visibleGlyphs) { line, _, _, glyphs, _ in
                 let index = manager.characterIndexForGlyph(at: glyphs.location)
-                self.drawNumber(self.lineNumber(at: index), line: line, in: textView)
+                let number = self.lineNumber(at: index)
+                if self.starts[number - 1] == index { self.drawNumber(number, line: line, in: textView) }
             }
         }
         if starts.last == textView.textStorage?.length, manager.extraLineFragmentTextContainer === container {
@@ -177,10 +368,10 @@ private final class SourceLineNumbers: NSRulerView {
         let lineRect = convert(line.offsetBy(dx: 0, dy: textView.textContainerOrigin.y), from: textView)
         guard lineRect.maxY > bounds.minY, lineRect.minY < bounds.maxY else { return }
         let value = NSAttributedString(string: String(number), attributes: [
-            .font: SVGSourceSyntax.font, .foregroundColor: NSColor.secondaryLabelColor
+            .font: SVGSourceSyntax.font, .foregroundColor: Self.ink
         ])
         let size = value.size()
-        value.draw(at: NSPoint(x: bounds.maxX - size.width - 8, y: lineRect.minY))
+        value.draw(at: NSPoint(x: bounds.maxX - size.width - 4, y: lineRect.minY))
     }
 
     private func lineNumber(at index: Int) -> Int {
@@ -302,7 +493,7 @@ private struct SVGSourceSyntax {
         NSColor(name: nil) { appearance in
             var result = NSColor.labelColor
             appearance.performAsCurrentDrawingAppearance {
-                result = color.blended(withFraction: 0.4, of: .labelColor) ?? .labelColor
+                result = NSColor.labelColor.blended(withFraction: 0.34, of: color) ?? .labelColor
             }
             return result
         }

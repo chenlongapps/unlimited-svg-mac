@@ -4,6 +4,8 @@ import WebKit
 struct SVGPreview: NSViewRepresentable {
     let svg: String
     var crop: CGRect? = nil
+    let renderSize: CGSize
+    let onReadyChange: (Bool) -> Void
 
     private static let rootAttribute = /\s(width|height|viewBox)="([^"]*)"/
     private static let length = /([+-]?(?:\d*\.\d+|\d+\.?\d*)(?:[eE][+-]?\d+)?)(px|in|cm|mm|q|pt|pc)?/
@@ -47,7 +49,7 @@ struct SVGPreview: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> WKWebView {
+    func makeNSView(context: Context) -> Surface {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
@@ -55,17 +57,34 @@ struct SVGPreview: NSViewRepresentable {
         view.navigationDelegate = context.coordinator
         view.allowsMagnification = false
         view.setValue(false, forKey: "drawsBackground")
-        return view
+        return Surface(webView: view)
     }
 
-    func updateNSView(_ view: WKWebView, context: Context) {
+    func updateNSView(_ surface: Surface, context: Context) {
+        let view = surface.webView
+        if view.frame.size != renderSize { view.setFrameSize(renderSize) }
+        context.coordinator.onReadyChange = onReadyChange
         context.coordinator.update(view, svg: svg, crop: crop)
     }
 
-    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+    static func dismantleNSView(_ surface: Surface, coordinator: Coordinator) {
         coordinator.invalidate()
-        view.navigationDelegate = nil
-        view.stopLoading()
+        surface.webView.navigationDelegate = nil
+        surface.webView.stopLoading()
+    }
+
+    final class Surface: NSView {
+        let webView: WKWebView
+
+        init(webView: WKWebView) {
+            self.webView = webView
+            super.init(frame: .zero)
+            // Keep SwiftUI's animated, pixel-aligned frame from resizing the web content.
+            autoresizesSubviews = false
+            addSubview(webView)
+        }
+
+        required init?(coder: NSCoder) { nil }
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
@@ -96,10 +115,12 @@ struct SVGPreview: NSViewRepresentable {
 
         private var latest: Request?
         private var submitted: Request?
+        private var displayedSVG: String?
         private var navigation: WKNavigation?
         private var isReady = false
         private var isRendering = false
         private var recovered = false
+        var onReadyChange: ((Bool) -> Void)?
 
         func update(_ view: WKWebView, svg: String, crop: CGRect?) {
             let request = Request(svg: svg, crop: crop)
@@ -116,8 +137,10 @@ struct SVGPreview: NSViewRepresentable {
             navigation = nil
             latest = nil
             submitted = nil
+            displayedSVG = nil
             isReady = false
             isRendering = false
+            onReadyChange = nil
         }
 
         private func loadPage(in view: WKWebView) {
@@ -138,14 +161,19 @@ struct SVGPreview: NSViewRepresentable {
         private func renderNext(in view: WKWebView) {
             guard let navigation, isReady, !isRendering, let latest, latest != submitted else { return }
             var arguments: [String: Any] = ["imageData": NSNull(), "imageStyle": latest.imageStyle]
-            if latest.svg != submitted?.svg {
+            if latest.svg != displayedSVG {
                 arguments["imageData"] = Data(latest.svg.utf8).base64EncodedString()
             }
             // Keep one render in flight. Updates replace the pending request while it decodes.
             submitted = latest
             isRendering = true
-            view.callAsyncJavaScript(Self.updatePage, arguments: arguments, in: nil, in: Self.contentWorld) { [weak self, weak view] _ in
+            view.callAsyncJavaScript(Self.updatePage, arguments: arguments, in: nil, in: Self.contentWorld) { [weak self, weak view] result in
                 guard let self, let view, self.navigation === navigation else { return }
+                if case .success = result {
+                    let firstFrame = self.displayedSVG == nil
+                    self.displayedSVG = latest.svg
+                    if firstFrame { self.onReadyChange?(true) }
+                }
                 self.isRendering = false
                 self.renderNext(in: view)
             }
@@ -160,6 +188,10 @@ struct SVGPreview: NSViewRepresentable {
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             guard navigation != nil, latest != nil else { return }
             navigation = nil
+            if displayedSVG != nil {
+                displayedSVG = nil
+                onReadyChange?(false)
+            }
             if !recovered {
                 recovered = true
                 loadPage(in: webView)

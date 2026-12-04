@@ -42,6 +42,7 @@ struct GenerationIsland: View {
                         .disabled(workspace.readyModels[entry.id] == nil)
                 }
             }
+            .pickerStyle(.inline)
             .disabled(workspace.working)
 
             Button("Manage Models…", systemImage: "square.stack.3d.up") { workspace.showingModels = true }
@@ -68,6 +69,7 @@ struct GenerationIsland: View {
                 Text("Adaptive").tag(GenerationMode.adaptive)
                 Text("Refine (Experimental)").tag(GenerationMode.refine)
             }
+            .pickerStyle(.inline)
         } label: {
             IslandMenuLabel(symbol: "slider.horizontal.3") {
                 if !compact { Text(modeTitle) }
@@ -126,7 +128,7 @@ private struct GenerationControl: View {
 }
 
 struct CanvasControls: View {
-    let workspace: Workspace
+    @Bindable var workspace: Workspace
     let compact: Bool
     private let percent: FloatingPointFormatStyle<Double>.Percent = .percent.precision(.fractionLength(0))
 
@@ -183,12 +185,20 @@ struct CanvasControls: View {
                 .help("Fit to Window")
                 .disabled(!workspace.showsArtwork)
 
-            Button("Transparency Grid", systemImage: "checkerboard.rectangle") { workspace.checkerboard.toggle() }
-                .labelStyle(.iconOnly)
-                .buttonStyle(IslandButtonStyle(selected: workspace.checkerboard))
-                .accessibilityAddTraits(workspace.checkerboard ? .isSelected : [])
-                .help("Transparency Grid")
-                .disabled(!workspace.showsArtwork)
+            Menu {
+                Picker("Canvas Background", selection: $workspace.backgroundMode) {
+                    CanvasBackgroundMode.options
+                }
+                .pickerStyle(.inline)
+            } label: {
+                IslandButtonLabel { Image(systemName: workspace.backgroundMode.symbol) }
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Canvas Background")
+            .accessibilityLabel(Text("Canvas Background"))
+            .accessibilityValue(Text(workspace.backgroundMode.title))
         }
         .modifier(GlassIsland(height: 34))
         .fixedSize()
@@ -206,12 +216,22 @@ struct ResultActions: View {
                 HStack(spacing: 3) {
                     ForEach(CanvasMode.allCases) { mode in
                         if mode != .slider || workspace.canPreview {
-                            let selected = workspace.effectiveComparison == mode
-                            Button(mode.title, systemImage: mode.symbol) { workspace.selectComparison(mode) }
+                            let title: LocalizedStringKey = workspace.showsSource && mode == .preview
+                                ? "Independent Source" : mode.title
+                            let selected = workspace.showsSource
+                                ? mode == (workspace.sourceLayout == .independent ? .preview : .sideBySide)
+                                : workspace.effectiveComparison == mode
+                            Button(title, systemImage: mode.symbol) {
+                                if workspace.showsSource && mode != .slider {
+                                    workspace.viewSource(mode == .preview ? .independent : .sideBySide)
+                                } else {
+                                    workspace.selectComparison(mode)
+                                }
+                            }
                                 .labelStyle(.iconOnly)
                                 .buttonStyle(IslandButtonStyle(selected: selected))
                                 .accessibilityAddTraits(selected ? .isSelected : [])
-                                .help(Text(mode.title))
+                                .help(Text(title))
                         }
                     }
                 }
@@ -230,17 +250,17 @@ struct ResultActions: View {
 
     private var outputActions: some View {
         HStack(spacing: 3) {
-            if workspace.canPreview {
+            if workspace.canPreview || workspace.showsSource {
                 Button("Preview", systemImage: "eye") { workspace.showSource = false }
                     .labelStyle(CompactLabelStyle(compact: compact))
                     .buttonStyle(IslandButtonStyle(selected: !workspace.showsSource))
                     .accessibilityAddTraits(workspace.showsSource ? [] : .isSelected)
-                    .help("SVG Preview")
+                    .help(workspace.canPreview ? "SVG Preview" : "Original Image")
             }
 
             if workspace.canCopy || workspace.showsSource {
                 Button("Source", systemImage: "chevron.left.forwardslash.chevron.right") {
-                    workspace.showSource = workspace.canPreview || !workspace.showsSource
+                    if !workspace.showsSource { workspace.viewSource() }
                 }
                 .labelStyle(CompactLabelStyle(compact: compact))
                 .buttonStyle(IslandButtonStyle(selected: workspace.showsSource))
@@ -522,17 +542,23 @@ private var islandSeparator: some View {
 
 extension Workspace {
     var showsSource: Bool { showSource && (busy || canCopy) }
+
     var effectiveComparison: CanvasMode {
         switch comparisonMode {
-        case .slider where showsSource || (!busy && !canPreview), .preview where !busy && !showsSource && !canPreview:
+        case .slider where !busy && !canPreview, .preview where !busy && !canPreview:
             .sideBySide
         default:
             comparisonMode
         }
     }
 
+    var showsOriginalImage: Bool {
+        if showsSource { return sourceLayout == .sideBySide }
+        return !hasArtworkResult || effectiveComparison != .preview
+    }
+
     var showsArtwork: Bool {
-        !hasResultRegion || effectiveComparison != .preview || (!showsSource && canPreview)
+        showsOriginalImage || (!showsSource && canPreview)
     }
 
     var hasAttemptedConversion: Bool {
