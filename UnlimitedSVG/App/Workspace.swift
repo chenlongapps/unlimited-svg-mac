@@ -90,7 +90,7 @@ final class Workspace {
     private(set) var copyConfirmation: UUID?
     var showingModels = false
     var showSource = false
-    var checkerboard = true
+    var checkerboard = false
     var zoom = 1.0
     var canvasPan = CGPoint.zero
     var comparisonMode = CanvasMode.sideBySide

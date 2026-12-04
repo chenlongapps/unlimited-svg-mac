@@ -56,6 +56,7 @@ struct ImageComparisonView: View {
         let result = workspace.preview ?? workspace.previousPreview
         let showsOriginal = !hasResult || mode != .preview
         let compares = hasResult && mode == .slider
+        let alignsResult = hasResult && mode != .preview
         let zoom = min(4, max(0.25, workspace.zoom * (magnification?.magnification ?? 1)))
 
         GeometryReader { geometry in
@@ -73,18 +74,19 @@ struct ImageComparisonView: View {
             let splitX = reveal.isNull ? layout.original.midX : reveal.minX + reveal.width * workspace.comparisonSplit
 
             ZStack(alignment: .topLeading) {
+                if workspace.checkerboard {
+                    CanvasTransparencyGrid()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+
                 if showsOriginal {
-                    ArtworkViewport(region: layout.original, fit: layout.originalFit, zoom: zoom, pan: pan) {
+                    ArtworkViewport(region: layout.original, fit: layout.originalFit, zoom: zoom, pan: pan,
+                                    revealTo: compares && result != nil ? splitX : nil) {
                         Image(image.preview, scale: 1, label: Text("Original Image"))
                             .resizable()
                             .interpolation(.high)
-                            .background {
-                                if workspace.checkerboard && image.preview.hasTransparency {
-                                    RasterTransparencyGrid()
-                                } else if compares {
-                                    Color(nsColor: .windowBackgroundColor)
-                                }
-                            }
                     }
                     .transition(.opacity)
                 }
@@ -92,8 +94,8 @@ struct ImageComparisonView: View {
                 if let result, !showsSource {
                     ArtworkViewport(region: layout.result, fit: layout.resultFit, zoom: zoom, pan: pan,
                                     revealFrom: compares ? splitX : nil) {
-                        SVGPreview(svg: result.source, checkerboard: workspace.checkerboard,
-                                   crop: compares ? result.comparisonCrop(for: image) : nil)
+                        SVGPreview(svg: result.source,
+                                   crop: alignsResult ? result.comparisonCrop(for: image) : nil)
                             .accessibilityRepresentation {
                                 Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
                                     .accessibilityLabel(Text("SVG Preview"))
@@ -203,7 +205,7 @@ private struct CanvasGeometry {
             .offsetBy(dx: 0, dy: result.height * 0.04)
 
         originalFit = Self.fit(aspect: originalAspect, in: original.size)
-        if mode == .slider {
+        if mode == .slider || (mode == .sideBySide && resultAspect != nil) {
             resultFit = originalFit
         } else if let resultAspect {
             resultFit = Self.fit(aspect: resultAspect, in: result.size)
@@ -257,17 +259,20 @@ private struct ArtworkViewport<Content: View>: View {
     let zoom: CGFloat
     let pan: CGPoint
     var revealFrom: CGFloat? = nil
+    var revealTo: CGFloat? = nil
     @ViewBuilder var content: Content
 
     var body: some View {
-        let visibleWidth = max(0, region.maxX - (revealFrom ?? region.minX))
+        let left = revealFrom ?? region.minX
+        let right = revealTo ?? region.maxX
+        let visibleWidth = max(0, right - left)
         content
             .frame(width: fit.width * zoom, height: fit.height * zoom)
             .offset(x: region.width * pan.x, y: region.height * pan.y)
             .frame(width: region.width, height: region.height)
-            .frame(width: visibleWidth, height: region.height, alignment: .trailing)
+            .frame(width: visibleWidth, height: region.height, alignment: revealFrom == nil ? .leading : .trailing)
             .clipped()
-            .position(x: region.maxX - visibleWidth / 2, y: region.midY)
+            .position(x: left + visibleWidth / 2, y: region.midY)
             .allowsHitTesting(false)
     }
 }
@@ -320,13 +325,13 @@ private struct CanvasSource: View {
     }
 }
 
-private struct RasterTransparencyGrid: View {
+private struct CanvasTransparencyGrid: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
-    private static let light = tile(.black, alpha: 0.095)
-    private static let dark = tile(.white, alpha: 0.095)
-    private static let lightContrast = tile(.black, alpha: 0.20)
-    private static let darkContrast = tile(.white, alpha: 0.20)
+    private static let light = tile(.black, alpha: 0.05)
+    private static let dark = tile(.white, alpha: 0.05)
+    private static let lightContrast = tile(.black, alpha: 0.12)
+    private static let darkContrast = tile(.white, alpha: 0.12)
 
     var body: some View {
         let tile = if colorScheme == .dark {
@@ -340,20 +345,13 @@ private struct RasterTransparencyGrid: View {
     }
 
     private static func tile(_ ink: NSColor, alpha: CGFloat) -> NSImage {
-        NSImage(size: NSSize(width: 16, height: 16), flipped: true) { _ in
+        let cellSize: CGFloat = 16
+        let tileSize = cellSize * 2
+        return NSImage(size: NSSize(width: tileSize, height: tileSize), flipped: true) { _ in
             ink.withAlphaComponent(alpha).setFill()
-            NSRect(x: 8, y: 0, width: 8, height: 8).fill()
-            NSRect(x: 0, y: 8, width: 8, height: 8).fill()
+            NSRect(x: cellSize, y: 0, width: cellSize, height: cellSize).fill()
+            NSRect(x: 0, y: cellSize, width: cellSize, height: cellSize).fill()
             return true
-        }
-    }
-}
-
-private extension CGImage {
-    var hasTransparency: Bool {
-        switch alphaInfo {
-        case .alphaOnly, .first, .last, .premultipliedFirst, .premultipliedLast: true
-        default: false
         }
     }
 }

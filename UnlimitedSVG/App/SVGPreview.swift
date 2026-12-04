@@ -3,10 +3,7 @@ import WebKit
 
 struct SVGPreview: NSViewRepresentable {
     let svg: String
-    let checkerboard: Bool
     var crop: CGRect? = nil
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var contrast
 
     private static let rootAttribute = /\s(width|height|viewBox)="([^"]*)"/
     private static let length = /([+-]?(?:\d*\.\d+|\d+\.?\d*)(?:[eE][+-]?\d+)?)(px|in|cm|mm|q|pt|pc)?/
@@ -57,12 +54,12 @@ struct SVGPreview: NSViewRepresentable {
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         view.allowsMagnification = false
+        view.setValue(false, forKey: "drawsBackground")
         return view
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
-        context.coordinator.update(view, svg: svg, crop: crop, checkerboard: checkerboard,
-                                   colorScheme: colorScheme, increasedContrast: contrast == .increased)
+        context.coordinator.update(view, svg: svg, crop: crop)
     }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
@@ -71,39 +68,10 @@ struct SVGPreview: NSViewRepresentable {
         view.stopLoading()
     }
 
-    private static func cssColor(_ color: NSColor) -> String {
-        let rgb = color.usingColorSpace(.sRGB) ?? .black
-        return "rgba(\(Int((rgb.redComponent * 255).rounded())),\(Int((rgb.greenComponent * 255).rounded())),\(Int((rgb.blueComponent * 255).rounded())),\(rgb.alphaComponent))"
-    }
-
     final class Coordinator: NSObject, WKNavigationDelegate {
-        private struct Appearance: Equatable {
-            let checkerboard: Bool
-            let colorScheme: ColorScheme
-            let increasedContrast: Bool
-
-            var scheme: String { colorScheme == .dark ? "dark" : "light" }
-
-            var colors: (background: NSColor, tile: NSColor) {
-                let name: NSAppearance.Name = if colorScheme == .dark {
-                    increasedContrast ? .accessibilityHighContrastDarkAqua : .darkAqua
-                } else {
-                    increasedContrast ? .accessibilityHighContrastAqua : .aqua
-                }
-                let appearance = NSAppearance(named: name)
-                var background = NSColor.windowBackgroundColor
-                appearance?.performAsCurrentDrawingAppearance {
-                    background = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? background
-                }
-                let tile = (colorScheme == .dark ? NSColor.white : .black).withAlphaComponent(increasedContrast ? 0.20 : 0.095)
-                return (background, tile)
-            }
-        }
-
         private struct Request: Equatable {
             let svg: String
             let crop: CGRect?
-            let appearance: Appearance
 
             var imageStyle: String {
                 guard let crop else { return "" }
@@ -115,13 +83,6 @@ struct SVGPreview: NSViewRepresentable {
 
         private static let contentWorld = WKContentWorld.world(name: "SVGPreview")
         private static let updatePage = """
-            if (appearance !== null) {
-                const style = document.documentElement.style;
-                style.colorScheme = appearance.scheme;
-                style.setProperty('--background', appearance.background);
-                style.setProperty('--tile', appearance.tile);
-                document.body.classList.toggle('checkerboard', appearance.checkerboard);
-            }
             const artwork = document.getElementById('artwork');
             if (imageData !== null) {
                 const image = new Image();
@@ -140,15 +101,12 @@ struct SVGPreview: NSViewRepresentable {
         private var isRendering = false
         private var recovered = false
 
-        func update(_ view: WKWebView, svg: String, crop: CGRect?, checkerboard: Bool,
-                    colorScheme: ColorScheme, increasedContrast: Bool) {
-            let request = Request(svg: svg, crop: crop, appearance: Appearance(
-                checkerboard: checkerboard, colorScheme: colorScheme, increasedContrast: increasedContrast
-            ))
+        func update(_ view: WKWebView, svg: String, crop: CGRect?) {
+            let request = Request(svg: svg, crop: crop)
             guard request != latest else { return }
             latest = request
             if navigation == nil {
-                loadPage(in: view, appearance: request.appearance)
+                loadPage(in: view)
             } else {
                 renderNext(in: view)
             }
@@ -162,49 +120,26 @@ struct SVGPreview: NSViewRepresentable {
             isRendering = false
         }
 
-        private func loadPage(in view: WKWebView, appearance: Appearance) {
+        private func loadPage(in view: WKWebView) {
             isReady = false
             isRendering = false
             submitted = nil
-            let colors = appearance.colors
-            view.underPageBackgroundColor = colors.background
             navigation = view.loadHTMLString("""
                 <!doctype html>
                 <html><head><meta charset="utf-8">
                 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
                 <style>
-                  :root {
-                    color-scheme: \(appearance.scheme);
-                    --background: \(SVGPreview.cssColor(colors.background));
-                    --tile: \(SVGPreview.cssColor(colors.tile));
-                  }
                   html,body,#artwork { margin: 0; width: 100%; height: 100%; overflow: hidden; }
-                  body { background-color: var(--background); }
-                  body.checkerboard {
-                    background-image: conic-gradient(var(--tile) 25%, transparent 0 50%, var(--tile) 0 75%, transparent 0);
-                    background-size: 16px 16px;
-                  }
                   img { position: absolute; inset: 0 auto auto 0; width: 100%; height: 100%; object-fit: contain; }
-                </style></head><body class="\(appearance.checkerboard ? "checkerboard" : "")"><div id="artwork"></div></body></html>
+                </style></head><body><div id="artwork"></div></body></html>
                 """, baseURL: nil)
         }
 
         private func renderNext(in view: WKWebView) {
             guard let navigation, isReady, !isRendering, let latest, latest != submitted else { return }
-            var arguments: [String: Any] = ["imageData": NSNull(), "appearance": NSNull(), "imageStyle": latest.imageStyle]
+            var arguments: [String: Any] = ["imageData": NSNull(), "imageStyle": latest.imageStyle]
             if latest.svg != submitted?.svg {
                 arguments["imageData"] = Data(latest.svg.utf8).base64EncodedString()
-            }
-            if latest.appearance != submitted?.appearance {
-                let appearance = latest.appearance
-                let colors = appearance.colors
-                view.underPageBackgroundColor = colors.background
-                arguments["appearance"] = [
-                    "scheme": appearance.scheme,
-                    "checkerboard": appearance.checkerboard,
-                    "background": SVGPreview.cssColor(colors.background),
-                    "tile": SVGPreview.cssColor(colors.tile)
-                ]
             }
             // Keep one render in flight. Updates replace the pending request while it decodes.
             submitted = latest
@@ -223,11 +158,11 @@ struct SVGPreview: NSViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            guard navigation != nil, let latest else { return }
+            guard navigation != nil, latest != nil else { return }
             navigation = nil
             if !recovered {
                 recovered = true
-                loadPage(in: webView, appearance: latest.appearance)
+                loadPage(in: webView)
             }
         }
 
